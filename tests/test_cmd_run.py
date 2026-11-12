@@ -7,11 +7,13 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from claude_rotate.accounts import Account, Store
-from claude_rotate.commands.run import execute
+from claude_rotate.commands.run import _requested_model, execute
 from claude_rotate.config import Paths
 from claude_rotate.groups import Group
-from claude_rotate.selection import Candidate
+from claude_rotate.probe import ProbeResult
+from claude_rotate.selection import Candidate, ScopedLimit
 from claude_rotate.settings import RotateConfig, save_config
+from claude_rotate.usage_cache import UsageCache
 
 
 def _paths(tmp_path: Path) -> Paths:
@@ -670,3 +672,59 @@ def test_run_does_not_warn_about_a_disabled_unauthorized_account(
     )
     assert "⚠" not in capsys.readouterr().err  # a can never launch, so nothing to fix
     assert exec_mock.call_args[0][0].name == "b"
+
+
+# --- model-scoped weekly window: `--model` keeps a launch off a capped account ---
+
+
+def test_requested_model_reads_flag_then_env(monkeypatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_MODEL", "claude-opus-5-5")
+    assert _requested_model(["-p", "--model", "claude-Fable-5-2"]) == "claude-fable-5-2"
+    assert _requested_model(["--model=fable", "hi"]) == "fable"
+    assert _requested_model(["hi"]) == "claude-opus-5-5"
+    monkeypatch.delenv("ANTHROPIC_MODEL")
+    assert _requested_model(["hi", "--model"]) == ""
+
+
+def _run_two(tmp_path: Path, monkeypatch, args: list[str], *, scoped_a: tuple = ()) -> str:
+    """Run ``execute`` over accounts a (drains more urgently) and b; return the pick."""
+    monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
+    p = _paths(tmp_path)
+    p.config_dir.mkdir(parents=True, exist_ok=True)
+    p.state_dir.mkdir(parents=True, exist_ok=True)
+    Store(p).save({"a": _acc("a"), "b": _acc("b")})
+    probed = [
+        Candidate(_acc("a"), 10.0, 10.0, 3600, 36000, w7_scoped=scoped_a),
+        Candidate(_acc("b"), 10.0, 10.0, 3600, 86400),
+    ]
+    with (
+        patch("claude_rotate.commands.run.probe_many", return_value=probed),
+        patch("claude_rotate.commands.run.reconcile_all"),
+        patch("claude_rotate.commands.run.ensure_fresh", side_effect=lambda a, _p: a),
+        patch("claude_rotate.commands.run.exec_claude") as exec_mock,
+    ):
+        execute(p, args)
+    return exec_mock.call_args[0][0].name
+
+
+def test_run_skips_account_capped_for_the_requested_model(tmp_path, monkeypatch) -> None:
+    capped = (ScopedLimit("fable", 100.0, 7200),)
+    assert _run_two(tmp_path, monkeypatch, ["--model", "claude-opus-5-5"], scoped_a=capped) == "a"
+    assert _run_two(tmp_path, monkeypatch, ["--model", "claude-fable-5-2"], scoped_a=capped) == "b"
+
+
+def test_run_backfills_the_model_window_from_cache(tmp_path, monkeypatch) -> None:
+    # The probe carries no scoped windows (usage endpoint 429): the cached cap still counts.
+    UsageCache(_paths(tmp_path)).save(
+        "a",
+        ProbeResult(
+            ok=True,
+            http_code=200,
+            h5_pct=10.0,
+            w7_pct=10.0,
+            h5_reset_secs=3600,
+            w7_reset_secs=36000,
+            w7_scoped=(ScopedLimit("fable", 100.0, 7200),),
+        ),
+    )
+    assert _run_two(tmp_path, monkeypatch, ["--model=claude-fable-5-2"]) == "b"

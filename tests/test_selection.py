@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from claude_rotate.accounts import Account
 from claude_rotate.selection import (
     Candidate,
+    ScopedLimit,
     _capacity_availability,
     is_usable,
     next_available_seconds,
@@ -569,3 +570,35 @@ def test_prefer_group_without_own_accounts_is_unchanged() -> None:
     a, b = _named("a"), _named("b")
     assert [c.account.name for c in prefer_group([a, b], ())] == ["a", "b"]
     assert [c.account.name for c in prefer_group([a, b], {"gone"})] == ["a", "b"]
+
+
+# --- model-scoped weekly window (e.g. Fable) gates a launch naming that model ---
+
+
+def _fable(c: Candidate, pct: float, *, model: str = "claude-fable-5-2") -> Candidate:
+    return replace(c, model=model, w7_scoped=(ScopedLimit("fable", pct, 7200),))
+
+
+def test_capped_model_window_blocks_only_a_launch_of_that_model() -> None:
+    assert not is_usable(_fable(_cand(), 100.0))
+    assert is_usable(_fable(_cand(), 99.0))
+    assert is_usable(_fable(_cand(), 100.0, model="claude-opus-5-5"))
+    assert is_usable(_fable(_cand(), 100.0, model=""))  # model unknown: as before
+    assert next_available_seconds(_fable(_cand(), 100.0)) == 7200
+
+
+def test_pick_skips_the_account_whose_model_window_is_capped() -> None:
+    # a drains more urgently (its week resets sooner), so it wins unless Fable is asked for
+    a = replace(_cand(w7_secs=36000), account=_acc("a"))
+    b = replace(_cand(), account=_acc("b"))
+    blind, _ = pick_best([_fable(a, 100.0, model=""), _fable(b, 20.0, model="")], now=FIXED_NOW)
+    assert blind.account.name == "a"
+    best, wait = pick_best([_fable(a, 100.0), _fable(b, 20.0)], now=FIXED_NOW)
+    assert (best.account.name, wait) == ("b", None)
+
+
+def test_wait_names_the_model_and_its_reset_when_every_account_is_capped_for_it() -> None:
+    # the 5h window clears in 10 minutes, but Fable stays capped for 2 hours
+    c = _fable(_cand(h5=100.0, h5_secs=600), 100.0)
+    _, wait = pick_best([c], now=FIXED_NOW)
+    assert wait == "all accounts exhausted for fable; main available in 2h 00m"

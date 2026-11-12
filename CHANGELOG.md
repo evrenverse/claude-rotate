@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A launch that names a model no longer lands on an account whose limit for that
+  model is used up.** `run` reads `--model` (or `ANTHROPIC_MODEL`) and treats an
+  account whose model-scoped weekly window (e.g. `fable`) is at the limit like an
+  exhausted one, so a session started or restarted for Fable goes to an allowed
+  account that still has Fable quota. When every allowed account is capped for the
+  model, the wait message names it. A launch that names no model picks as before.
+
 ## [0.9.2] - 2026-11-05
 
 ### Changed

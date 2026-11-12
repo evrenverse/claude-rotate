@@ -131,7 +131,7 @@ Invoke it as `/account` (or just ask which account is active). The skill is a th
 On every `claude-rotate run`:
 
 1. **Pre-run reconcile** — read `~/.claude/.credentials.json` and sync any in-session token rotation back into `accounts.json` before picking.
-2. **Pick** the account with the most 5-hour and weekly quota headroom — honouring a pin (`★`) and skipping any disabled (`⊘`) account.
+2. **Pick** the account with the most 5-hour and weekly quota headroom — honouring a pin (`★`) and skipping any disabled (`⊘`) account. A launch that names a model (`--model` or `ANTHROPIC_MODEL`) also skips accounts whose weekly limit for that model (e.g. `fable`) is used up.
 3. **Refresh the access token** if it's older than 4 hours, using the OAuth refresh token stored in `accounts.json`.
 4. **Write `~/.claude/.credentials.json`** with full scopes (`user:profile`, `user:inference`, `user:sessions:claude_code`, `user:mcp_servers`, `user:file_upload`) — the same shape Claude Code's own `/login` produces.
 5. **`exec claude`** with `CLAUDE_CODE_OAUTH_TOKEN` and any inherited `CLAUDE_CONFIG_DIR` stripped from the child environment (session isolation re-sets `CLAUDE_CONFIG_DIR` per account — see below). Claude Code reads the credentials file exactly as it would after a manual `/login`; every session-scope feature (Remote Control, `/code-review ultra`, …) works.

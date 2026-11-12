@@ -61,6 +61,20 @@ def _reserve_record(paths: Paths, account_name: str) -> str:
     return run_uuid
 
 
+def _requested_model(args: list[str]) -> str:
+    """The model this launch asks for, lower-cased; "" when it names none.
+
+    Same precedence as Claude Code: ``--model X`` / ``--model=X``, then
+    ``ANTHROPIC_MODEL``. A default from settings.json is not looked up.
+    """
+    for i, arg in enumerate(args):
+        if arg == "--model" and i + 1 < len(args):
+            return args[i + 1].lower()
+        if arg.startswith("--model="):
+            return arg.removeprefix("--model=").lower()
+    return os.environ.get("ANTHROPIC_MODEL", "").lower()
+
+
 def _maybe_refresh(account: Account, paths: Paths, *, reconciled: bool) -> Account:
     """Pre-refresh this account's access token, unless the reconcile was skipped.
 
@@ -178,6 +192,7 @@ def execute(paths: Paths, claude_args: list[str]) -> int:
 
     candidates = probe_many(all_accounts)
     cache = UsageCache(paths)
+    model = _requested_model(claude_args)
 
     # Fill in any candidates that failed live-probe with cached values
     resolved: list[Candidate] = []
@@ -203,7 +218,14 @@ def execute(paths: Paths, claude_args: list[str]) -> int:
             c = filled
         else:
             cache.save(c.account.name, probe_result_of(c))
-        resolved.append(c)
+        # The model decides whether a scoped window (e.g. Fable's) gates this
+        # launch. The OAuth fetch behind those windows 429s hard, so a probe
+        # without them falls back to the last cached values (lower bounds until
+        # their reset), as status does. After the save: a backfill re-saved
+        # would pass for freshly fetched.
+        resolved.append(
+            replace(c, model=model, w7_scoped=c.w7_scoped or cache.load_scoped(c.account.name))
+        )
 
     # Disabled accounts are never selection candidates.
     enabled_resolved = [c for c in resolved if c.account.name not in disabled_names]
@@ -245,6 +267,7 @@ def execute(paths: Paths, claude_args: list[str]) -> int:
             w7_pct=best.w7_pct,
             wait=wait_msg,
             group=group_name,
+            model=model or None,
         )
         fresh = _maybe_refresh(best.account, paths, reconciled=reconciled)
         return exec_claude(fresh, paths, claude_args)
@@ -278,6 +301,7 @@ def execute(paths: Paths, claude_args: list[str]) -> int:
         w7_pct=best.w7_pct,
         wait=wait_msg,
         group=group_name,
+        model=model or None,
     )
     fresh = _maybe_refresh(best.account, paths, reconciled=reconciled)
     return exec_claude(fresh, paths, claude_args, session_uuid=run_uuid)

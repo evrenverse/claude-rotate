@@ -69,14 +69,17 @@ class Candidate:
     # Opus 7d bucket from the OAuth usage endpoint; None when only the
     # inference rate-limit headers were available.
     w7_opus_pct: float | None = None
-    # Model-scoped weekly limits (e.g. Fable) — display-only, selection
-    # ignores them: a capped scoped window only blocks that model, not the
-    # account.
+    # Model-scoped weekly limits (e.g. Fable). A capped one only blocks that
+    # model, not the account, so selection reads it only for a launch that
+    # names the model (``model`` below).
     w7_scoped: tuple[ScopedLimit, ...] = ()
     # Weighted live-session load on this account (active + idle*idle_weight),
     # injected by run.py from the session registry. Bridges the probe's blind
     # window so a burst fans out instead of stampeding one account.
     session_load: float = 0.0
+    # The model this launch asks for (lower-cased ``--model``), stamped by
+    # run.py. "" = unknown: no scoped window gates the pick.
+    model: str = ""
 
     def subscription_expiry_seconds(self, now: datetime | None = None) -> int | None:
         # effective_expires_at: manual override wins over API-derived
@@ -116,9 +119,25 @@ def plan_rank(plan: str) -> int:
     return _PLAN_RANKS.get(plan, -1)
 
 
+def _model_cap(c: Candidate) -> ScopedLimit | None:
+    """The capped weekly window scoped to the launch's model, or None.
+
+    A scoped label is the lower-cased scope name (``"fable"``) and a model id
+    carries it (``"claude-fable-5-2"``), hence the substring match.
+    """
+    if not c.model:
+        return None
+    return next(
+        (s for s in c.w7_scoped if s.label and s.label in c.model and s.pct >= HEADROOM_PERCENT),
+        None,
+    )
+
+
 def is_usable(c: Candidate) -> bool:
-    return (c.h5_pct is None or c.h5_pct < HEADROOM_PERCENT) and (
-        c.w7_pct is None or c.w7_pct < HEADROOM_PERCENT
+    return (
+        (c.h5_pct is None or c.h5_pct < HEADROOM_PERCENT)
+        and (c.w7_pct is None or c.w7_pct < HEADROOM_PERCENT)
+        and _model_cap(c) is None
     )
 
 
@@ -133,6 +152,8 @@ def next_available_seconds(c: Candidate) -> int:
         secs = max(secs, c.h5_reset_secs)
     if c.w7_pct is not None and c.w7_pct >= HEADROOM_PERCENT:
         secs = max(secs, c.w7_reset_secs)
+    if cap := _model_cap(c):
+        secs = max(secs, cap.reset_secs)
     return secs
 
 
@@ -140,14 +161,18 @@ def _soonest_reset_seconds(c: Candidate) -> int:
     """Seconds until the first capped window clears (minimum of capped resets).
 
     Returns 0 when no window is capped. Used in the exhausted fallback to pick
-    the account that will regain any capacity soonest.
+    the account that will regain any capacity soonest. A capped window of the
+    launch's model is a floor: until it resets the account cannot serve this
+    launch, however soon the others clear.
     """
     caps: list[int] = []
     if c.h5_pct is not None and c.h5_pct >= HEADROOM_PERCENT:
         caps.append(c.h5_reset_secs)
     if c.w7_pct is not None and c.w7_pct >= HEADROOM_PERCENT:
         caps.append(c.w7_reset_secs)
-    return min(caps) if caps else 0
+    soonest = min(caps) if caps else 0
+    cap = _model_cap(c)
+    return max(soonest, cap.reset_secs) if cap else soonest
 
 
 def selection_pool(
@@ -426,9 +451,11 @@ def _pick_tier2(usable: list[Candidate], now: datetime) -> Candidate | None:
 def _format_wait(c: Candidate, secs: int) -> str:
     hours, rem = divmod(secs, 3600)
     minutes = rem // 60
+    cap = _model_cap(c)
+    what = f"all accounts exhausted for {cap.label}" if cap else "all accounts exhausted"
     if hours > 0:
-        return f"all accounts exhausted; {c.account.label} available in {hours}h {minutes:02d}m"
-    return f"all accounts exhausted; {c.account.label} available in {minutes}m"
+        return f"{what}; {c.account.label} available in {hours}h {minutes:02d}m"
+    return f"{what}; {c.account.label} available in {minutes}m"
 
 
 def _pick_tier1(usable: list[Candidate], now: datetime) -> Candidate | None:
