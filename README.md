@@ -1,5 +1,8 @@
 # claude-rotate
 
+> [!WARNING]
+> **Archived, no longer maintained.** claude-rotate has been replaced by [Magpie](https://github.com/yetone/magpie) ([usemagpie.ai](https://usemagpie.ai)), which covers everything it did: an overview of every account's 5-hour and weekly quota, account groups bound to directories, switching accounts off, and moving to another account before a limit is hit, per request and inside a running session, so no agent has to be restarted. Use Magpie instead; this repository stays readable for reference.
+
 [![CI](https://github.com/evrenverse/claude-rotate/actions/workflows/ci.yml/badge.svg)](https://github.com/evrenverse/claude-rotate/actions/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
